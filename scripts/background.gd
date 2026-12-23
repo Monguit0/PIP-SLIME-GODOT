@@ -47,10 +47,10 @@ func _layer(tex: Texture2D) -> Sprite2D:
 func _process(dt: float) -> void:
 	t += dt
 	var cx: float = main.cam_x if main else 0.0
-	var q := func(v: float) -> float: return roundf(v * 2.0) / 2.0
 	# cámara alejada (multijugador): el cielo se estira para llenar la pantalla, apoyado en el piso
 	var cz: float = main.cam_z if main else 1.0
-	var top := 144.0 * (1.0 - 1.0 / cz)
+	var top: float = main.cam_y if main else 0.0
+	var up := maxf(0.0, top)  # de cerca, los planos de atrás bajan menos que el piso (parallax a lo alto)
 	sky.scale = Vector2(0.5, 0.5) / cz
 	sky.position = Vector2(cx, top)
 	stars.scale = Vector2.ONE / cz
@@ -59,9 +59,13 @@ func _process(dt: float) -> void:
 	for i in clouds.size():
 		var c: Array = CLOUDS[i]
 		var x := fposmod(c[0] + t * c[2] - cx * 0.2, W + 60.0) - 40.0
-		clouds[i].position = Vector2(cx + q.call(x) - 4, c[1] - 7)
-	far.position = Vector2(cx - minf(q.call(cx * 0.25), 640.0 - W / cz), 0)
-	mid.position = Vector2(cx - q.call(cx * 0.5), 0)
+		clouds[i].position = Vector2(cx + x - 4, c[1] - 7 + up * 0.85)
+	far.position = Vector2(cx - minf(cx * 0.25, 640.0 - W / cz), up * 0.4)
+	# el bosque llega justo hasta arriba: al alejarse, los árboles crecen desde el piso para no dejar un hueco
+	var k := 1.0 if stars.visible or cz >= 1.0 else 1.0 + 1.125 * (1.0 / cz - 1.0)
+	var cc := cx + W / cz / 2.0
+	mid.scale = Vector2(0.5, 0.5) * k
+	mid.position = Vector2(minf(cc - k * (cc * 0.5 + 64.0), cx), up * 0.2 - 128.0 * (k - 1.0))
 
 
 class Stars extends Node2D:

@@ -148,7 +148,9 @@ func _draw_warn() -> void:
 	var k := 1.0 - warn / warn_max
 	var ramp: Array = Pal.RAMP_C if big and not unstoppable else Pal.RAMP_R
 	var on := int(t * (6.0 + 18.0 * k)) % 2 == 0
-	var top := 17.0
+	# el cartel va arriba de lo que se ve, aunque la cámara esté cerca
+	var sky: float = maxf(0.0, game.cam_y + 5.0) if game != null else 0.0
+	var top := 17.0 + sky
 	var bottom := land_y - 3.0
 	# haz de fondo, tenue
 	draw_rect(Rect2(0, top, 1.0, bottom - top), Color(ramp[1], 0.25 + 0.3 * k))
@@ -179,10 +181,10 @@ func _draw_warn() -> void:
 	var bob := -1.0 if on and k < 0.8 else 0.0
 	if warn_tex != null:
 		if on or k < 0.5:
-			draw_texture_rect(warn_tex, Rect2(-3.5, 7.0 + bob, 8, 8), false)
+			draw_texture_rect(warn_tex, Rect2(-3.5, 7.0 + sky + bob, 8, 8), false)
 	elif on:
 		var tc: Color = ramp[2]
 		for i in 6:
-			Pix.line(self, Vector2(0.5 - i * 0.5, 7.5 + i * 0.5 * 2.0 + bob), Vector2(0.5 + i * 0.5 - 0.5, 7.5 + i + bob), tc)
-		draw_rect(Rect2(0.0, 9.0 + bob, 1.0, 2.0), Pal.W)
-		draw_rect(Rect2(0.0, 11.5 + bob, 1.0, 0.5), Pal.W)
+			Pix.line(self, Vector2(0.5 - i * 0.5, 7.5 + sky + i * 0.5 * 2.0 + bob), Vector2(0.5 + i * 0.5 - 0.5, 7.5 + sky + i + bob), tc)
+		draw_rect(Rect2(0.0, 9.0 + sky + bob, 1.0, 2.0), Pal.W)
+		draw_rect(Rect2(0.0, 11.5 + sky + bob, 1.0, 0.5), Pal.W)

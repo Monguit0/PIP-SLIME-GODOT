@@ -57,7 +57,7 @@ func _process(dt: float) -> void:
 		kick_off = Vector2.ZERO
 	var cam := get_viewport().get_camera_2d()
 	if cam:
-		cam.offset = Pix.snapv(off + kick_off)
+		cam.offset = (off + kick_off) / maxf(1.0, cam.zoom.x / 2.0)  # de cerca, el temblor se siente igual en pantalla
 	flash_red -= real
 	impact_t -= real
 	if crit_text_t >= 0.0:

@@ -193,9 +193,12 @@ la misma compu, con el teclado y hasta ocho joysticks. Los lugares que nadie eli
   todas las personas juegan de héroes, en cooperativo.
 - **Joystick**: cruz o palanca mover · `A` saltar · `X` o `RB` atacar · `B` o `LB` especial (turbo del bicho,
   carga del jefe) · `Y` poder (lluvia del jefe) · `START` empezar. El teclado, igual que siempre.
-- **La cámara**: si las personas se separan, se aleja apoyada en el piso hasta mostrar la zona entera (dos
-  pantallas) y se acerca despacio cuando se juntan. Con la cámara ya lo más lejos posible, el que se sigue
-  alejando espera a los demás. En el Salón del Trono vuelve a la normal.
+- **La cámara** (en todos los modos): juega de cerca (`CAM_NEAR`, se ven 160x90) y se aleja sola cuando hace
+  falta: si las personas se separan (hasta mostrar la zona entera, dos pantallas), si hay enemigos a los costados
+  o en otra altura, contra el jefe, y para mostrar al enemigo que quedó lejos cuando no hay nadie cerca. Se aleja
+  rápido y se acerca despacio. Los saltos comunes no la mueven; al treparse a una plataforma sube, siempre con el
+  piso a la vista. Con la cámara ya lo más lejos posible, el que se sigue alejando espera a los demás. Los números
+  están arriba de `scripts/main.gd` (`CAM_*`, `THREAT_*`, `FAR_WAIT`, `JUMP_FREE`).
 - **Pasar de zona**: cuando un héroe cruza el portón abierto, cruzan todos: los demás aparecen a su lado.
   Hay **10 segundos** para cruzar (cuenta regresiva arriba, que late en rojo los últimos 3, y una flecha que
   parpadea hacia el portón). Si nadie cruza a tiempo, **llueven espadas**: una sobre cada héroe y otras al azar,

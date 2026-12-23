@@ -55,6 +55,13 @@ const TEST_KINDS := ["green", "red", "skarch", "skaxe", "spider", "shroom", "pla
 const SEATS := ["v", "archer", "knight", "barb", "mage"]
 const CAM_Z_MIN := 0.5   # lo más lejos que se va la cámara: la zona entera (dos pantallas)
 const CAM_PAD := 30.0
+const CAM_NEAR := 1.6      # la distancia de juego: se ven 160x90 (a 1080p cada unidad son 12 píxeles justos)
+const CAM_BOSS := 1.15     # contra el jefe, un poco más lejos
+const CAM_LOOK := 18.0     # cuánto se adelanta hacia donde mirás
+const THREAT_IN := 84.0    # un rival a esta distancia entra en cuadro...
+const THREAT_OUT := 108.0  # ...y recién sale a esta
+const FAR_WAIT := 0.9      # sin nadie cerca este rato, la cámara busca al más cercano (si quedan muchos, espera el triple)
+const JUMP_FREE := 46.0    # un salto común no mueve la cámara
 const CROSS_TIME := 10.0  # segundos para cruzar el portón de una zona limpia, antes de que lluevan espadas
 const SIDE_TIME := 20.0   # y a los 20, además, espadas que cruzan de costado
 const SideSword := preload("res://scripts/side_sword.gd")
@@ -183,7 +190,13 @@ var vbot := false           # multijugador sin nadie de villano: los bichos y el
 var lobby := false          # la sala del multijugador, sobre el título
 var lobby_t := 0.0
 var lobby_flash := {}
-var cam_z := 1.0            # 1 = normal; menos = más lejos (multijugador)
+var cam_z := 1.0            # 1 = se ve la pantalla de 256x144 entera; más = más cerca; menos = más lejos
+var cam_y := 0.0            # borde de arriba de lo que se ve
+var cam_lift := 0.0         # cuánto subió siguiendo al que se trepa
+var cam_hold := 0.0         # espera antes de volver a acercarse
+var cam_far_t := 0.0
+var _cam_near := {}         # rivales que están en cuadro
+var _cam_ref := {}          # altura de cada uno para la cámara
 var end_msg := ["", ""]
 var cross_t := 0.0           # lo que queda para cruzar el portón
 var late := false            # se acabó el tiempo: llueven espadas y no hay curación al cruzar
@@ -1311,7 +1324,7 @@ func _hazards(dt: float) -> void:
 	var zd: Dictionary = ZONES[z]
 	haz_t = (3.6 + randf() * 2.0) / zd.haz
 	var lo := maxf(cam_x + 10.0, zd.start + 10.0)
-	var hi := minf(cam_x + W - 10.0, zd.end - 10.0)
+	var hi := minf(cam_x + W / cam_z - 10.0, zd.end - 10.0)
 	var x := player.global_position.x + randf_range(-20, 20) if randf() < 0.65 else lo + randf() * (hi - lo)
 	x = roundf(clampf(x, lo, hi))
 	spawn_hazard(x)
@@ -1330,9 +1343,67 @@ func _start_boss() -> void:
 
 # ---------------------------------------------------------------- cámara
 
+## Qué tiene que entrar en la pantalla: las personas que juegan (siempre) y lo que las amenaza de cerca.
+## Devuelve puntos (x, y de los pies). Si no hay nadie cerca y quedan enemigos, suma al más cercano aunque
+## esté en la otra punta: la cámara se aleja para mostrar dónde está.
+func _camera_points(people: Array, dt: float) -> Array:
+	var pts: Array = people.duplicate()
+	if state != "play" or people.is_empty():
+		cam_far_t = 0.0
+		return pts
+	if z >= 3:
+		if boss != null and is_instance_valid(boss) and boss.state != "gone":
+			pts.append(boss.global_position)
+		return pts
+	# los rivales: en el Villano, los héroes; si no, los bichos de la zona
+	var rivals: Array = []
+	if mode == "villano" and not vbot:
+		if not multi:
+			rivals = heroes.filter(func(h): return not h.dead)
+	else:
+		rivals = get_tree().get_nodes_in_group("enemigos").filter(func(s): return not s.dead and s.zone == z)
+	var best = null
+	var best_d := 1e9
+	var near := {}
+	for r in rivals:
+		var d := 1e9
+		for p in people:
+			d = minf(d, absf(r.global_position.x - p.x))
+		# entra al acercarse y sale un poco más lejos, para que la cámara no vaya y venga
+		var id: int = r.get_instance_id()
+		if d < (THREAT_OUT if _cam_near.has(id) else THREAT_IN):
+			near[id] = true
+			pts.append(r.global_position)
+		if d < best_d:
+			best_d = d
+			best = r
+	_cam_near = near
+	if not near.is_empty() or best == null:
+		cam_far_t = 0.0
+	else:
+		cam_far_t += dt
+		if cam_far_t > (FAR_WAIT if rivals.size() <= 2 else FAR_WAIT * 3.0):
+			pts.append(best.global_position)
+	return pts
+
+
+## Altura de la persona para la cámara: los saltos comunes no la mueven, solo subirse a algo (o irse muy arriba).
+func _cam_height(who: Node2D) -> float:
+	var id := who.get_instance_id()
+	var y: float = who.global_position.y
+	var r: float = _cam_ref.get(id, y)
+	if y > r or (who is CharacterBody2D and who.is_on_floor()):
+		r = y
+	elif y < r - JUMP_FREE:
+		r = y + JUMP_FREE
+	_cam_ref[id] = r
+	return r
+
+
 func _update_camera(dt: float) -> void:
-	# multijugador: si las personas se separan, la cámara se aleja (hasta ver la zona entera) apoyada en el
-	# piso, y se vuelve a acercar cuando se juntan. Se aleja rápido y se acerca despacio.
+	# La cámara juega de cerca (CAM_NEAR) y se aleja sola cuando hace falta: si las personas se separan, si hay
+	# rivales a los costados o en otra altura, contra el jefe, o para mostrar al enemigo que quedó lejos.
+	# Se aleja rápido y se acerca despacio.
 	var xs: Array = []
 	var solo: Player = null
 	if multi and state == "play" and z < 3:
@@ -1360,31 +1431,18 @@ func _update_camera(dt: float) -> void:
 				elif h.global_position.x == lo and h.velocity.x < 0.0:
 					h.global_position.x = hi - limit
 			xs = xs.map(func(v): return clampf(v, lo, lo + limit))
-	var tz := 1.0
-	if xs.size() > 1:
-		tz = clampf(W / (float(xs.max()) - float(xs.min()) + CAM_PAD * 2.0), CAM_Z_MIN, 1.0)
-	if absf(tz - cam_z) > 0.004:
-		cam_z += (tz - cam_z) * minf(1.0, dt * (6.0 if tz < cam_z else 1.6))
-	if cam_z > 0.995 and tz == 1.0:
-		cam_z = 1.0
-	var vw := W / cam_z
-	var min_x: float = ZONES[z].start
-	var max_x: float = ZONES[z].end - vw
-	# recién pasado el portón la cámara sigue atrás: no la empujamos de golpe
-	if z < 3 and cam_x < min_x:
-		min_x = cam_x
-	if z < 3 and gates[z].open > 0.5:
-		max_x = ZONES[z + 1].end - vw
-	if z == 3:
-		min_x = minf(ZONES[3].start, WW - vw)
-		max_x = min_x
-	max_x = maxf(min_x, max_x)
-	var look := player.face * 26.0
+
+	# a quién sigue
+	var look := player.face * CAM_LOOK
 	var focus := player.global_position.x
+	var fy := _cam_height(player)
+	var people: Array = []
+	var has_ctrl: bool = ctrl != null and is_instance_valid(ctrl)
 	if mode == "villano" and state != "title":
 		# la cámara sigue al bicho que manejás (o al alma, mientras busca otro cuerpo)
 		focus = last_ctrl_x
-		look = ctrl.face * 26.0 if ctrl != null and is_instance_valid(ctrl) else 0.0
+		fy = _cam_height(ctrl) if has_ctrl else float(GROUND)
+		look = ctrl.face * CAM_LOOK if has_ctrl else 0.0
 		if zone_lost or z >= 3:
 			# sin bichos: la cámara acompaña a los héroes (al que va adelante) hasta la zona que sigue
 			var lead := -1e9
@@ -1394,38 +1452,101 @@ func _update_camera(dt: float) -> void:
 			if lead > -1e8:
 				focus = lead
 				look = 20.0
-		if ctrl != null and is_instance_valid(ctrl) and ctrl.charging:
-			# cargando la baba: la cámara se corre para que entren el slime y el lugar donde va a caer
-			focus = clampf((ctrl.global_position.x + ctrl.aim_x) / 2.0, ctrl.global_position.x - 104.0, ctrl.global_position.x + 104.0)
-			look = 0.0
-	if xs.size() > 1:
-		focus = (float(xs.min()) + float(xs.max())) / 2.0
-		look = 0.0
-	elif xs.size() == 1:
+				fy = float(GROUND)
+	if xs.size() == 1:
 		focus = solo.global_position.x
-		look = solo.face * 26.0
-	elif multi and vbot and state != "title" and z < 3:
-		if true:
-			# no queda ninguna persona en pie: acompaña a los bots
-			var sum := 0.0
-			var n := 0
-			for h in heroes:
-				if not h.dead:
-					sum += h.global_position.x
-					n += 1
-			if n > 0:
-				focus = sum / n
-				look = 0.0
+		look = solo.face * CAM_LOOK
+		fy = _cam_height(solo)
+	elif xs.is_empty() and multi and vbot and state != "title" and z < 3:
+		# no queda ninguna persona en pie: acompaña a los bots
+		var sum := 0.0
+		var n := 0
+		for h in heroes:
+			if not h.dead:
+				sum += h.global_position.x
+				n += 1
+		if n > 0:
+			focus = sum / n
+			look = 0.0
+			fy = float(GROUND)
+	if xs.size() > 1:
+		for h in hs:
+			people.append(Vector2(clampf(h.global_position.x, xs.min(), xs.max()), _cam_height(h)))
+		if not vbot and not zone_lost:
+			people.append(Vector2(last_ctrl_x, _cam_height(ctrl) if has_ctrl else float(GROUND)))
+	elif z >= 3 and (multi or mode == "villano"):
+		for h in heroes:
+			if not h.dead and (multi or h.bot):
+				people.append(Vector2(h.global_position.x, _cam_height(h)))
+	else:
+		people.append(Vector2(focus, fy))
+	if has_ctrl and ctrl.get("charging") == true and xs.size() < 2 and mode == "villano":
+		# cargando la baba: que entren el bicho y el lugar donde va a caer
+		people.append(Vector2(ctrl.aim_x, float(GROUND)))
+	if people.is_empty():
+		people.append(Vector2(focus, fy))
+	var pts := _camera_points(people, dt)
+
+	# el rectángulo que los contiene, y la distancia para que entre
+	var x0 := 1e9
+	var x1 := -1e9
+	var y0 := 1e9
+	var y1 := GROUND + 8.0  # el piso siempre se ve: nadie salta a ciegas desde una plataforma
+	for p in pts:
+		x0 = minf(x0, p.x)
+		x1 = maxf(x1, p.x)
+		y0 = minf(y0, p.y - 32.0)
+	var cap := CAM_NEAR
+	if state == "title":
+		cap = 1.0
+	elif z >= 3:
+		cap = CAM_BOSS
+		if boss == null or not is_instance_valid(boss) or not boss.active() or boss.atk in ["rain", "slam"]:
+			cap = 1.0
+	var zmin := CAM_Z_MIN if z < 3 else 1.0
+	var tz := clampf(minf(W / (x1 - x0 + CAM_PAD * 2.0), H / (y1 - y0)), zmin, cap)
+	if tz < cam_z - 0.004:
+		cam_hold = 0.5
+		cam_z += (tz - cam_z) * minf(1.0, dt * (6.0 if xs.size() > 1 or z >= 3 else 3.6))
+	elif tz > cam_z + 0.004:
+		cam_hold -= dt
+		if cam_hold <= 0.0:
+			cam_z += (tz - cam_z) * minf(1.0, dt * 1.6)
+	else:
+		cam_z = tz
+	var vw := W / cam_z
+	# asoma un poco más allá de los portones: si no, el que se pega al portón queda contra el borde
+	var peek := 26.0 if z < 3 else 0.0
+	var min_x: float = maxf(0.0, ZONES[z].start - peek)
+	var max_x: float = ZONES[z].end + peek - vw
+	# recién pasado el portón la cámara sigue atrás: no la empujamos de golpe
+	if z < 3 and cam_x < min_x:
+		min_x = cam_x
+	if z < 3 and gates[z].open > 0.5:
+		max_x = ZONES[z + 1].end - vw
+	if z == 3:
+		min_x = minf(ZONES[3].start, WW - vw)
+		max_x = maxf(min_x, WW - vw)
+	max_x = maxf(min_x, max_x)
+	if pts.size() > 1:
+		focus = (x0 + x1) / 2.0
+		look = 0.0
 	var target := clampf(focus - vw / 2.0 + look, min_x, max_x)
 	var before := cam_x
-	cam_x += (target - cam_x) * minf(1.0, dt * (3.0 if z == 3 else (9.0 if cam_z < 0.999 else 5.0)))
+	cam_x += (target - cam_x) * minf(1.0, dt * (4.0 if z == 3 else (9.0 if xs.size() > 1 else 5.0)))
 	cam_x = minf(cam_x, maxf(max_x, before))
 	if multi and state == "play" and z < 3:
 		# nadie se va de la pantalla: con la cámara ya lo más lejos posible, el borde frena
 		for h in heroes:
 			if not h.dead and not h.bot:
 				h.global_position.x = clampf(h.global_position.x, cam_x + 5.0, cam_x + vw - 5.0)
-	var base := Vector2(roundf(cam_x * 2.0) / 2.0, H * (1.0 - 1.0 / cam_z))
+	# a lo alto: apoyada en el piso, y de cerca sube con el que se trepa
+	var vh := H / cam_z
+	var low := lerpf(138.0, float(H), clampf((CAM_NEAR - cam_z) / (CAM_NEAR - 1.0), 0.0, 1.0)) - vh
+	var ty := low if low <= 0.0 else clampf((y0 + y1) / 2.0 + 8.0 - vh / 2.0, 0.0, low)
+	cam_lift += (low - ty - cam_lift) * minf(1.0, dt * (5.0 if low - ty > cam_lift else 7.0))
+	cam_y = low - cam_lift if low > 0.0 else low
+	var base := Vector2(cam_x, cam_y)
 	# acercamiento del crítico: el punto del golpe queda quieto en la pantalla
 	var zc := 1.0
 	if Fx.zoom_t > 0.0:
@@ -1577,10 +1698,11 @@ class GateArt extends Node2D:
 			yy += 8
 		for i in 3:
 			draw_rect(Rect2(i * 3, 128 - lift - 1, 1, 1), Pal.S)
-		draw_rect(Rect2(-2, 0, 12, 82), Pal.K)
-		var y2 := 0
+		# el muro sigue hacia arriba: con la cámara lejos se ve más alto que la pantalla normal
+		draw_rect(Rect2(-2, -168, 12, 250), Pal.K)
+		var y2 := -168
 		while y2 < 82:
-			draw_rect(Rect2(-1 + ((y2 / 6) % 2) * 2, y2 + 1, 8, 4), Pal.SS)
+			draw_rect(Rect2(-1 + posmod(y2 / 6, 2) * 2, y2 + 1, 8, 4), Pal.SS)
 			y2 += 6
 		draw_rect(Rect2(-2, 80, 12, 2), Pal.S)
 		if blink and int(Time.get_ticks_msec() / 1000.0 * 6.0) % 2 == 1:
